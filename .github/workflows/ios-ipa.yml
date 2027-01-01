@@ -2,13 +2,18 @@ name: ios-ipa
 
 on:
   workflow_dispatch:
+    inputs:
+      label:
+        description: runner label
+        required: false
+        default: macos-15
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.label || 'macos-15' }}
     timeout-minutes: 180
     steps:
       - name: Clone source (ThalynnX/dsh-Go)

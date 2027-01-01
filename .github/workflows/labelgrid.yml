@@ -1,0 +1,24 @@
+name: labelgrid
+on:
+  workflow_dispatch:
+jobs:
+  macos_13:
+    runs-on: macos-13
+    steps:
+      - run: sw_vers
+  macos_14:
+    runs-on: macos-14
+    steps:
+      - run: sw_vers
+  macos_15:
+    runs-on: macos-15
+    steps:
+      - run: sw_vers
+  macos_15_intel:
+    runs-on: macos-15-intel
+    steps:
+      - run: sw_vers
+  macos_26:
+    runs-on: macos-26
+    steps:
+      - run: sw_vers

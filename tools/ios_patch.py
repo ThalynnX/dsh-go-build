@@ -28,6 +28,7 @@ ASSET_DST = ROOT / 'app/assets/bundled_plugins'
 
 SIDELOAD_SRC = r'''import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show Uint8List;
 
 import 'package:archive/archive_io.dart';
 
@@ -74,7 +75,7 @@ Future<PluginSideloadResult> sideloadPlugin(File source) async {
   if (packageDir.existsSync()) await packageDir.delete(recursive: true);
   await packageDir.create(recursive: true);
 
-  final files = _extract(guest.file(staged.spec), packageDir.path);
+  final files = await _extract(guest.file(staged.spec), packageDir.path);
   if (files == 0) throw const PluginSideloadProblem('包里没有可用的文件');
   await registerProfileBundle(name, spec: staged.spec);
   return PluginSideloadResult(name: name, version: version, files: files);
@@ -121,8 +122,9 @@ Future<bool> removeSideloadedPlugin(String name) async {
   return hasDir;
 }
 
-/// 把 `.tgz` 里的 `package/**` 铺到 [targetRoot]（同步执行，调用方在异步上下文里）。
-int _extract(File archive, String targetRoot) {
+/// 把 `.tgz` 里的 `package/**` 铺到 [targetRoot]。
+/// 解包本身是同步的，落盘改成异步逐个写：开屏动画期间大批同步写盘会把界面卡住。
+Future<int> _extract(File archive, String targetRoot) async {
   final tarPath = '$targetRoot.tar';
   final compressed = InputFileStream(archive.path);
   try {
@@ -142,7 +144,8 @@ int _extract(File archive, String targetRoot) {
     compressed.closeSync();
   }
 
-  var count = 0;
+  final entries = <(String, Uint8List)>[];
+  final directories = <String>[];
   final input = InputFileStream(tarPath);
   try {
     TarDecoder().decodeStream(
@@ -155,17 +158,15 @@ int _extract(File archive, String targetRoot) {
         final rel = parts.skip(1).where((part) => part.isNotEmpty).toList();
         if (rel.isEmpty) return;
         if (rel.any((part) => part == '.' || part == '..') ||
-            entry.name.contains(r'\') ||
+            entry.name.contains(r'\\') ||
             entry.isSymbolicLink) {
           throw const PluginSideloadProblem('包里有不安全的路径');
         }
         final dest = '$targetRoot/${rel.join('/')}';
         if (entry.isFile) {
-          Directory(dest).parent.createSync(recursive: true);
-          File(dest).writeAsBytesSync(entry.content, flush: true);
-          count += 1;
-        } else if (!Directory(dest).existsSync()) {
-          Directory(dest).createSync(recursive: true);
+          entries.add((dest, Uint8List.fromList(entry.content)));
+        } else {
+          directories.add(dest);
         }
       },
     );
@@ -175,6 +176,20 @@ int _extract(File archive, String targetRoot) {
     input.closeSync();
     final tar = File(tarPath);
     if (tar.existsSync()) tar.deleteSync();
+  }
+
+  // 落盘走异步：每写一个文件都把控制权交回事件循环，启动动画不会卡成静止帧。
+  for (final path in directories) {
+    final dir = Directory(path);
+    if (!dir.existsSync()) await dir.create(recursive: true);
+  }
+  var count = 0;
+  for (final item in entries) {
+    final file = File(item.$1);
+    final parent = file.parent;
+    if (!parent.existsSync()) await parent.create(recursive: true);
+    await file.writeAsBytes(item.$2);
+    count += 1;
   }
   return count;
 }
@@ -225,6 +240,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../runtime/runtime_bridge.dart' show RuntimePhase;
 import '../../runtime/runtime_state.dart';
 import '../../share_code/guest_fs.dart';
+import '../../launch/launch_state.dart';
 import '../engine_control.dart';
 import 'plugin_sideload.dart';
 
@@ -261,7 +277,7 @@ Future<int> installWorkspacePluginDirs(GuestFs guest) async {
     final target = guest.dir('${GuestFs.dshHome}/profiles/web/node_modules/$name');
     if (File('${target.path}/package.json').existsSync()) continue;
     await target.create(recursive: true);
-    _copyTree(entry, target);
+    await _copyTree(entry, target);
     try {
       await registerProfileBundle(name, spec: 'node_modules/$name');
       installed += 1;
@@ -273,18 +289,35 @@ Future<int> installWorkspacePluginDirs(GuestFs guest) async {
   return installed;
 }
 
-void _copyTree(Directory source, Directory target) {
+Future<void> _copyTree(Directory source, Directory target) async {
   for (final entity in source.listSync(recursive: true, followLinks: false)) {
     if (entity is! File) continue;
     final relative = entity.path.substring(source.path.length + 1);
     final destination = File('${target.path}/$relative');
-    destination.parent.createSync(recursive: true);
-    destination.writeAsBytesSync(entity.readAsBytesSync(), flush: true);
+    final parent = destination.parent;
+    if (!parent.existsSync()) await parent.create(recursive: true);
+    await destination.writeAsBytes(await entity.readAsBytes());
   }
+}
+
+/// 等开屏动画收起来再动引擎和磁盘：启动阶段就在 UI 线程上起引擎、大批写盘，
+/// 会把开屏动画卡成一张静止的图（声音照旧在播）。
+Future<void> _waitForLaunch() async {
+  for (var i = 0; i < 200; i++) {
+    final overlay = LaunchController.active.value;
+    if (overlay == null ||
+        overlay.phase == LaunchPhase.leaving ||
+        overlay.phase == LaunchPhase.gone) {
+      break;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+  }
+  await Future<void>.delayed(const Duration(milliseconds: 500));
 }
 
 Future<void> autoInstallBundledPlugins(ProviderContainer container) async {
   try {
+    await _waitForLaunch();
     for (var tick = 0; tick < 120; tick++) {
       if (container.read(localRuntimeProvider).status.phase == RuntimePhase.running) break;
       await Future<void>.delayed(const Duration(seconds: 5));

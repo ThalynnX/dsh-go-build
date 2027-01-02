@@ -249,6 +249,7 @@ import 'plugin_sideload.dart';
 const List<String> bundledPluginAssets = <String>[
   'assets/bundled_plugins/dsh-infinite-gen-n-3.3.3.tgz',
   'assets/bundled_plugins/dsh-purge-community-1.9.18.tgz',
+  'assets/bundled_plugins/dsh-tts-edge-1.0.0.tgz',
 ];
 
 /// 把 `~/workspace` 里已经解开的插件目录（带合法 `package.json` 的）直接收编进 profile。

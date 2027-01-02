@@ -1,18 +1,30 @@
 #!/usr/bin/env python3
-"""iOS 侧载插件补丁。
+"""iOS 侧载 / 内置插件补丁。
 
-iOS 版复用了鸿蒙运行时，插件管理器在引擎层直接拒绝安装/更新/卸载
+iOS 版复用鸿蒙运行时，插件管理器在引擎层直接拒绝安装/更新/卸载
 （[OHOS_PLUGIN_UNSUPPORTED]），所以 App 侧自己把本地 .tgz 铺进
-`profiles/web/node_modules/<name>` 并登记到 profile 清单，重启引擎即可加载。
+`profiles/web/node_modules/<name>` 并登记进 profile 清单，重启引擎即可加载。
+
+本脚本做三件事：
+1. 写入 `state/plugins/plugin_sideload.dart`（解包 + 登记 + 移除）。
+2. 把 `assets/bundled_plugins/*.tgz` 拷进 App 资源，并在首次启动引擎后自动落盘。
+3. 改插件页：iOS 上的「从本地导入」走侧载，详情页的「卸载」改成本地删除。
 
 用法：python3 tools/ios_patch.py <仓库根目录>
 """
 import pathlib
+import shutil
 import sys
 
 ROOT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else '.')
 SCREEN = ROOT / 'app/lib/ui/plugins/plugins_screen.dart'
+ACTIONS = ROOT / 'app/lib/ui/plugins/plugin_actions.dart'
+MAIN = ROOT / 'app/lib/main.dart'
+PUBSPEC = ROOT / 'app/pubspec.yaml'
 SIDELOAD = ROOT / 'app/lib/state/plugins/plugin_sideload.dart'
+BUNDLED = ROOT / 'app/lib/state/plugins/bundled_plugins.dart'
+ASSET_SRC = pathlib.Path(__file__).resolve().parent.parent / 'assets/bundled_plugins'
+ASSET_DST = ROOT / 'app/assets/bundled_plugins'
 
 SIDELOAD_SRC = r'''import 'dart:convert';
 import 'dart:io';
@@ -66,6 +78,47 @@ Future<PluginSideloadResult> sideloadPlugin(File source) async {
   if (files == 0) throw const PluginSideloadProblem('包里没有可用的文件');
   await _register(guest, name, version, staged.spec);
   return PluginSideloadResult(name: name, version: version, files: files);
+}
+
+/// 删除一个侧载进来的插件：删目录 + 从清单摘掉。返回是否真的删到了东西。
+Future<bool> removeSideloadedPlugin(String name) async {
+  final guest = await GuestFs.local();
+  if (guest == null) return false;
+  final packageDir = guest.dir('${GuestFs.dshHome}/profiles/web/node_modules/$name');
+  final manifest = guest.file('${GuestFs.dshHome}/profiles/web/package.json');
+  final hasDir = packageDir.existsSync();
+  if (hasDir) await packageDir.delete(recursive: true);
+  if (manifest.existsSync()) {
+    final decoded = jsonDecode(await manifest.readAsString());
+    if (decoded is Map) {
+      final root = decoded.cast<String, dynamic>();
+      final rawDeps = root['dependencies'];
+      if (rawDeps is Map) {
+        final next = <String, dynamic>{...rawDeps.cast<String, dynamic>()};
+        next.remove(name);
+        root['dependencies'] = next;
+      }
+      final rawDsh = root['dsh'];
+      if (rawDsh is Map) {
+        final dsh = <String, dynamic>{...rawDsh.cast<String, dynamic>()};
+        final rawProfile = dsh['profile'];
+        if (rawProfile is Map) {
+          final profile = <String, dynamic>{...rawProfile.cast<String, dynamic>()};
+          final rawBundles = profile['bundles'];
+          if (rawBundles is List) {
+            profile['bundles'] = [
+              for (final bundle in rawBundles.whereType<String>())
+                if (bundle != name) bundle,
+            ];
+          }
+          dsh['profile'] = profile;
+        }
+        root['dsh'] = dsh;
+      }
+      await manifest.writeAsString('${const JsonEncoder.withIndent('  ').convert(root)}\n');
+    }
+  }
+  return hasDir;
 }
 
 /// 把 `.tgz` 里的 `package/**` 铺到 [targetRoot]（同步执行，调用方在异步上下文里）。
@@ -158,6 +211,78 @@ Future<void> _register(GuestFs guest, String name, String version, String spec) 
 }
 '''
 
+BUNDLED_SRC = r'''import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../runtime/runtime_bridge.dart' show RuntimePhase;
+import '../../runtime/runtime_state.dart';
+import '../../share_code/guest_fs.dart';
+import '../engine_control.dart';
+import 'plugin_sideload.dart';
+
+/// 随包内置的插件：引擎第一次跑起来之后自动落盘到 profile，只跑一次。
+/// 换新版本只要替换 assets/bundled_plugins/ 下的 tgz，标记文件按版本号判断。
+const List<String> bundledPluginAssets = <String>[
+  'assets/bundled_plugins/dsh-infinite-gen-n-3.3.3.tgz',
+  'assets/bundled_plugins/dsh-purge-community-1.9.18.tgz',
+];
+
+Future<void> autoInstallBundledPlugins(ProviderContainer container) async {
+  try {
+    for (var tick = 0; tick < 120; tick++) {
+      if (container.read(localRuntimeProvider).status.phase == RuntimePhase.running) break;
+      await Future<void>.delayed(const Duration(seconds: 5));
+    }
+    final guest = await GuestFs.local();
+    if (guest == null) return;
+    final profile = guest.dir('${GuestFs.dshHome}/profiles/web');
+    if (!profile.existsSync()) return;
+    final marker = guest.file('${GuestFs.dshHome}/profiles/web/.dsh-go-bundled.json');
+    final done = <String, String>{};
+    if (marker.existsSync()) {
+      final decoded = jsonDecode(marker.readAsStringSync());
+      if (decoded is Map) {
+        for (final entry in decoded.entries) {
+          done['${entry.key}'] = '${entry.value}';
+        }
+      }
+    }
+    var changed = 0;
+    final staging = await Directory.systemTemp.createTemp('dsh-bundled-');
+    try {
+      for (final asset in bundledPluginAssets) {
+        final fileName = asset.split('/').last;
+        try {
+          final data = await rootBundle.load(asset);
+          final file = File('${staging.path}/$fileName');
+          await file.writeAsBytes(data.buffer.asUint8List(), flush: true);
+          final result = await sideloadPlugin(file);
+          if (done[result.name] != result.version) changed += 1;
+          done[result.name] = result.version;
+        } on Object catch (error) {
+          debugPrint('bundled plugin $fileName failed: $error');
+        }
+      }
+    } finally {
+      try {
+        staging.deleteSync(recursive: true);
+      } on Object {
+        // 临时目录删不掉不影响启动
+      }
+    }
+    marker.writeAsStringSync(jsonEncode(done));
+    if (changed > 0) await EngineControl.restart(container);
+  } on Object catch (error) {
+    debugPrint('bundled plugins: $error');
+  }
+}
+'''
+
 UI_METHOD = '''
   /// iOS 侧载：插件管理器在 iOS 上被引擎硬拒，这里直接落盘到 profile。
   Future<void> _sideloadLocalPlugin() async {
@@ -185,6 +310,30 @@ UI_METHOD = '''
     }
   }
 '''
+
+
+def copy_assets() -> None:
+    ASSET_DST.mkdir(parents=True, exist_ok=True)
+    for tgz in sorted(ASSET_SRC.glob('*.tgz')):
+        shutil.copy2(tgz, ASSET_DST / tgz.name)
+        print('bundled asset:', tgz.name)
+
+
+def patch_pubspec() -> None:
+    text = PUBSPEC.read_text(encoding='utf-8')
+    if 'assets/bundled_plugins/' in text:
+        print('pubspec 已包含内置插件资源')
+        return
+    anchor = '\n  assets:\n'
+    if anchor not in text:
+        raise SystemExit('找不到 pubspec 的 assets 段')
+    text = text.replace(
+        anchor,
+        anchor + '    # 随包内置的社区插件，首次启动引擎后自动落盘到 profile。\n    - assets/bundled_plugins/\n',
+        1,
+    )
+    PUBSPEC.write_text(text, encoding='utf-8')
+    print('pubspec: 已登记内置插件资源')
 
 
 def patch_screen() -> None:
@@ -247,11 +396,83 @@ def patch_screen() -> None:
     print('已为 iOS 打上侧载补丁')
 
 
+def patch_actions() -> None:
+    text = ACTIONS.read_text(encoding='utf-8')
+    if 'removeSideloadedPlugin' in text:
+        print('plugin_actions.dart 已打过补丁')
+        return
+
+    anchor_import = "import '../../state/hosts_state.dart';\n"
+    extra = (
+        "import '../../state/android_features.dart' show operatingSystemProvider;\n"
+        "import '../../state/plugins/plugin_sideload.dart';\n"
+    )
+    if extra not in text:
+        if anchor_import not in text:
+            raise SystemExit('找不到 plugin_actions 导入锚点')
+        text = text.replace(anchor_import, anchor_import + extra, 1)
+
+    branch_old = """  final route = ModalRoute.of(context);
+  if (route != null && !route.isCurrent) return false;
+  if (messenger == null || !messenger.mounted) return false;
+  Feel.thud();
+"""
+    branch_new = """  final route = ModalRoute.of(context);
+  if (route != null && !route.isCurrent) return false;
+  if (messenger == null || !messenger.mounted) return false;
+  // iOS 的插件管理器被引擎拒绝，卸载只能由 App 自己删目录、摘清单。
+  if (container.read(operatingSystemProvider) == 'ios' &&
+      await removeSideloadedPlugin(bundle.name)) {
+    Feel.thud();
+    messenger.showBriefNotice('已卸载 $title，正在重启引擎');
+    unawaited(EngineControl.restart(container));
+    return true;
+  }
+  Feel.thud();
+"""
+    if branch_old not in text:
+        raise SystemExit('找不到 removePluginBundle 锚点')
+    text = text.replace(branch_old, branch_new, 1)
+    ACTIONS.write_text(text, encoding='utf-8')
+    print('已把 iOS 卸载改成 App 本地删除')
+
+
+def patch_main() -> None:
+    text = MAIN.read_text(encoding='utf-8')
+    if 'autoInstallBundledPlugins' in text:
+        print('main.dart 已打过补丁')
+        return
+    anchor_import = "import 'state/hosts_state.dart' show HostRef;\n"
+    if anchor_import not in text:
+        raise SystemExit('找不到 main.dart 导入锚点')
+    text = text.replace(
+        anchor_import,
+        anchor_import + "import 'state/plugins/bundled_plugins.dart' show autoInstallBundledPlugins;\n",
+        1,
+    )
+    branch_old = '    runApp(const ProviderScope(child: DshApp()));\n'
+    branch_new = (
+        '    final container = ProviderContainer();\n'
+        '    runApp(UncontrolledProviderScope(container: container, child: const DshApp()));\n'
+        '    unawaited(autoInstallBundledPlugins(container));\n'
+    )
+    if branch_old not in text:
+        raise SystemExit('找不到移动端 runApp 分支')
+    text = text.replace(branch_old, branch_new, 1)
+    MAIN.write_text(text, encoding='utf-8')
+    print('main.dart: 首次启动后自动内置插件')
+
+
 def main() -> None:
     SIDELOAD.parent.mkdir(parents=True, exist_ok=True)
     SIDELOAD.write_text(SIDELOAD_SRC, encoding='utf-8')
-    print('已写入 plugin_sideload.dart')
+    BUNDLED.write_text(BUNDLED_SRC, encoding='utf-8')
+    print('已写入 plugin_sideload.dart / bundled_plugins.dart')
+    copy_assets()
+    patch_pubspec()
     patch_screen()
+    patch_actions()
+    patch_main()
 
 
 if __name__ == '__main__':

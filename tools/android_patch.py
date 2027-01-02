@@ -19,7 +19,7 @@ NEW_PKG = "io.github.thalynnx.dshgo"
 OLD_PKG_PATH = pathlib.Path("io/github/ccch1mneyyy/dsh_app")
 NEW_PKG_PATH = pathlib.Path("io/github/thalynnx/dshgo")
 
-TEXT_SUFFIXES = {".dart", ".kt", ".kts", ".java", ".xml", ".arb", ".yaml", ".yml", ".json", ".md", ".gradle", ".properties", ".txt"}
+TEXT_SUFFIXES = {".dart", ".kt", ".kts", ".java", ".xml", ".arb", ".yaml", ".yml", ".json", ".md", ".gradle", ".properties", ".txt", ".pro", ".cfg", ".sh", ".cmake", ".cpp", ".h"}
 
 # 原作者的所有标识 → 用户自己的
 REPLACEMENTS = [
@@ -29,6 +29,13 @@ REPLACEMENTS = [
     ("cccch1mneyyyy", "ThalynnX"),
     ("chimneys.ai", "github.com/ThalynnX"),
     ("dsh.r2049.cn", "github.com/ThalynnX"),
+    ("go\\.chimneys\\.ai", "go.thalynnx.dev"),
+    ("AppInfo.authorWebsiteHost", "AppInfo.officialRepoHost"),
+    ("AppInfo.authorWebsiteUrl", "AppInfo.officialRepoUrl"),
+    ("AppInfo.authorBilibiliName", "AppInfo.author"),
+    ("AppInfo.authorBilibiliUrl", "AppInfo.authorGithubUrl"),
+    ("AppInfo.authorXHandle", "AppInfo.author"),
+    ("AppInfo.authorXUrl", "AppInfo.authorGithubUrl"),
 ]
 
 
@@ -130,6 +137,32 @@ def patch_channels_page() -> None:
     print("removed author section from official_channels_page.dart")
 
 
+def patch_about_page() -> None:
+    """关于页删掉 作者官网 / B站 / X 三个入口，只留 GitHub。"""
+    path = APP / "lib/ui/settings/about_page.dart"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    for key in ("'about-author-website'", "'about-author-bilibili'", "'about-author-x'"):
+        for i, line in enumerate(lines):
+            if key not in line:
+                continue
+            start = i
+            if "_link(" not in line:
+                while start > 0 and "_link(" not in lines[start]:
+                    start -= 1
+            end = i
+            if lines[i].rstrip().endswith("),"):
+                end = i
+            else:
+                j = i + 1
+                while j < len(lines) and lines[j].strip() != "),":
+                    j += 1
+                end = j
+            del lines[start : end + 1]
+            break
+    path.write_text("".join(lines), encoding="utf-8")
+    print("patched about_page.dart")
+
+
 def patch_gradle_and_manifest() -> None:
     gradle = APP / "android/app/build.gradle.kts"
     text = gradle.read_text(encoding="utf-8")
@@ -181,6 +214,7 @@ def main() -> None:
     rewrite_texts()
     patch_app_info()
     patch_channels_page()
+    patch_about_page()
     patch_gradle_and_manifest()
     bundle_tts()
     leftovers = [str(p) for p in APP.rglob("*") if p.is_file() and p.suffix in TEXT_SUFFIXES and "ccch1mneyyy" in p.read_text(encoding="utf-8", errors="ignore")]

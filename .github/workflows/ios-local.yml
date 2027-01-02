@@ -15,6 +15,8 @@ jobs:
       FLUTTER_VERSION: 3.47.7
       DSH_IOS_ENGINE_WORK: ${{ github.workspace }}/../engine-work
     steps:
+      - uses: actions/checkout@v4
+
       - name: Clone source (ThalynnX/dsh-Go)
         run: |
           git clone --depth 1 https://github.com/ThalynnX/dsh-Go.git src

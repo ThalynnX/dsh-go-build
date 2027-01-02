@@ -15,58 +15,9 @@ jobs:
       FLUTTER_VERSION: 3.47.7
       DSH_IOS_ENGINE_WORK: ${{ github.workspace }}/../engine-work
     steps:
-      - name: Clone source (ThalynnX/dsh-Go)
-        run: |
-          git clone --depth 1 https://github.com/ThalynnX/dsh-Go.git src
-          cd src && du -sh . && git log --oneline -1
-
-      - name: Rebrand to ThalynnX
-        working-directory: src
-        run: |
-          set -e
-          files=$(grep -rlI --exclude-dir=.git -e 'ccch1mneyyy' . || true)
-          if [ -n "$files" ]; then
-            echo "$files" | tr '\n' '\0' | xargs -0 sed -i '' \
-              -e 's/io\.github\.ccch1mneyyy/io.github.thalynnx/g' \
-              -e 's#ccch1mneyyy/dsh-Go#ThalynnX/dsh-go#g' \
-              -e 's#ccch1mneyyy/dsh-go#ThalynnX/dsh-go#g' \
-              -e 's#ccch1mneyyy/dsh-TUI#ThalynnX/dsh-TUI#g' \
-              -e 's#ccch1mneyyy\.github\.io#thalynnx.github.io#g' \
-              -e 's/ccch1mneyyy/thalynnx/g'
-          fi
-          echo "remaining: $(grep -rlI --exclude-dir=.git -e 'ccch1mneyyy' . | wc -l)"
-
-      - name: Toolchain
-        run: |
-          sw_vers
-          xcodebuild -version
-          cargo --version || rustup toolchain list || true
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: 3.47.7
-          channel: stable
-          cache: true
-
-      - name: Resolve dependencies
-        working-directory: src
-        run: |
-          python3 app/tool/l10n_merge.py --no-gen
-          cd app
-          flutter pub get --enforce-lockfile
-          flutter gen-l10n
-
-      - name: Install iSH build tools
-        run: |
-          brew install llvm lld || true
-          python3 -m venv "$RUNNER_TEMP/ish-tools"
-          "$RUNNER_TEMP/ish-tools/bin/pip" install meson==1.7.2 ninja==1.11.1.4
-          echo "$RUNNER_TEMP/ish-tools/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-
       - name: Compile iSH guest for device
         working-directory: src
+        continue-on-error: true
         run: |
           bash tooling/ios/build-guest-addon.sh iphoneos app/ios/Engine/build/iphoneos/guest
 

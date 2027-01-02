@@ -76,7 +76,7 @@ Future<PluginSideloadResult> sideloadPlugin(File source) async {
 
   final files = _extract(guest.file(staged.spec), packageDir.path);
   if (files == 0) throw const PluginSideloadProblem('包里没有可用的文件');
-  await _register(guest, name, version, staged.spec);
+  await registerProfileBundle(name, spec: staged.spec);
   return PluginSideloadResult(name: name, version: version, files: files);
 }
 
@@ -179,7 +179,10 @@ int _extract(File archive, String targetRoot) {
   return count;
 }
 
-Future<void> _register(GuestFs guest, String name, String version, String spec) async {
+/// 把一个包登记进 profile 清单：写进 dependencies 与 dsh.profile.bundles。
+Future<void> registerProfileBundle(String name, {String? spec}) async {
+  final guest = await GuestFs.local();
+  if (guest == null) throw const PluginSideloadProblem('本机运行时还没准备好');
   final manifest = guest.file('${GuestFs.dshHome}/profiles/web/package.json');
   Map<String, dynamic> root = <String, dynamic>{};
   if (manifest.existsSync()) {
@@ -190,7 +193,7 @@ Future<void> _register(GuestFs guest, String name, String version, String spec) 
   final rawDeps = root['dependencies'];
   final dependencies = <String, dynamic>{
     if (rawDeps is Map) ...rawDeps.cast<String, dynamic>(),
-    name: 'file:$spec',
+    name: 'file:${spec ?? 'node_modules/$name'}',
   };
   root['dependencies'] = dependencies;
 
@@ -231,6 +234,54 @@ const List<String> bundledPluginAssets = <String>[
   'assets/bundled_plugins/dsh-infinite-gen-n-3.3.3.tgz',
   'assets/bundled_plugins/dsh-purge-community-1.9.18.tgz',
 ];
+
+/// 把 `~/workspace` 里已经解开的插件目录（带合法 `package.json` 的）直接收编进 profile。
+/// 这样在手机上给 agent 丢一个文件夹、重开 App 就能装上，不用点任何界面。
+Future<int> installWorkspacePluginDirs(GuestFs guest) async {
+  final workspace = guest.dir('/root/workspace');
+  if (!workspace.existsSync()) return 0;
+  var installed = 0;
+  final entries = workspace.listSync(followLinks: false);
+  for (final entry in entries) {
+    if (entry is! Directory) continue;
+    final manifest = File('${entry.path}/package.json');
+    if (!manifest.existsSync()) continue;
+    final Map<String, dynamic> parsed;
+    try {
+      final decoded = jsonDecode(manifest.readAsStringSync());
+      if (decoded is! Map) continue;
+      parsed = decoded.cast<String, dynamic>();
+    } on Object {
+      continue;
+    }
+    final name = parsed['name'];
+    final version = parsed['version'];
+    final dsh = parsed['dsh'];
+    if (name is! String || version is! String || dsh is! Map || dsh['bundle'] is! Map) continue;
+    final target = guest.dir('${GuestFs.dshHome}/profiles/web/node_modules/$name');
+    if (File('${target.path}/package.json').existsSync()) continue;
+    await target.create(recursive: true);
+    _copyTree(entry, target);
+    try {
+      await registerProfileBundle(name, spec: 'node_modules/$name');
+      installed += 1;
+      debugPrint('adopted workspace plugin $name@$version');
+    } on Object catch (error) {
+      debugPrint('adopt $name failed: $error');
+    }
+  }
+  return installed;
+}
+
+void _copyTree(Directory source, Directory target) {
+  for (final entity in source.listSync(recursive: true, followLinks: false)) {
+    if (entity is! File) continue;
+    final relative = entity.path.substring(source.path.length + 1);
+    final destination = File('${target.path}/$relative');
+    destination.parent.createSync(recursive: true);
+    destination.writeAsBytesSync(entity.readAsBytesSync(), flush: true);
+  }
+}
 
 Future<void> autoInstallBundledPlugins(ProviderContainer container) async {
   try {
@@ -276,6 +327,7 @@ Future<void> autoInstallBundledPlugins(ProviderContainer container) async {
       }
     }
     marker.writeAsStringSync(jsonEncode(done));
+    changed += await installWorkspacePluginDirs(guest);
     if (changed > 0) await EngineControl.restart(container);
   } on Object catch (error) {
     debugPrint('bundled plugins: $error');

@@ -15,17 +15,17 @@ jobs:
       FLUTTER_VERSION: 3.47.7
       DSH_IOS_ENGINE_WORK: ${{ github.workspace }}/../engine-work
     steps:
-      - name: Compile iSH guest for device
-        working-directory: src
-        continue-on-error: true
-        run: |
-          bash tooling/ios/build-guest-addon.sh iphoneos app/ios/Engine/build/iphoneos/guest
-
       - name: Prepare the engine
         working-directory: src
         run: |
           bash tooling/ios/prepare-engine.sh
           ls -la app/ios/Engine || true
+
+      - name: Compile iSH guest for device
+        working-directory: src
+        continue-on-error: true
+        run: |
+          bash tooling/ios/build-guest-addon.sh iphoneos app/ios/Engine/build/iphoneos/guest
 
       - name: Build the phone native library
         working-directory: src

@@ -36,6 +36,20 @@ jobs:
           fi
           echo "remaining: $(grep -rlI --exclude-dir=.git -e 'ccch1mneyyy' . | wc -l)"
 
+      - name: Enable local plugin import on iOS
+        working-directory: src
+        run: |
+          python3 - <<'EOF'
+          import pathlib
+          p = pathlib.Path('app/lib/ui/plugins/plugins_screen.dart')
+          s = p.read_text()
+          old = "ref.watch(operatingSystemProvider) == 'android' &&"
+          new = "(ref.watch(operatingSystemProvider) == 'android' || ref.watch(operatingSystemProvider) == 'ios') &&"
+          assert s.count(old) == 1, s.count(old)
+          p.write_text(s.replace(old, new))
+          print('patched importHost gate')
+          EOF
+
       - name: Toolchain
         run: |
           sw_vers

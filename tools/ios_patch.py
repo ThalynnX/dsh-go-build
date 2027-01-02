@@ -548,6 +548,44 @@ def patch_main() -> None:
     print('main.dart: 首次启动后自动内置插件')
 
 
+ERROR_TEXT = ROOT / 'app/lib/state/engine_error_text.dart'
+ENGINE_SETTINGS = ROOT / 'app/lib/state/engine_settings_state.dart'
+
+
+def patch_errors() -> None:
+    """设置页报错时带上引擎返回的真实错误码，别再一律说「没能连上引擎」。"""
+    text = ERROR_TEXT.read_text(encoding='utf-8')
+    if 'startsWith(\'settings/\')' in text:
+        print('engine_error_text.dart 已打过补丁')
+        return
+    anchor = "  _ => null,\n};"
+    if anchor not in text:
+        raise SystemExit('找不到 engineErrorReason 的兜底分支')
+    text = text.replace(
+        anchor,
+        "  DshRemoteException(:final code)\n"
+        "      when code.startsWith('settings/') || code.startsWith('agent-preset/') =>\n"
+        "    appL10n.stateSettingsRejected,\n"
+        + anchor,
+        1,
+    )
+    ERROR_TEXT.write_text(text, encoding='utf-8')
+
+    settings = ENGINE_SETTINGS.read_text(encoding='utf-8')
+    old = "    return appL10n.stateSettingsRejected;"
+    if old not in settings:
+        raise SystemExit('找不到 describeSettingsError 的返回')
+    settings = settings.replace(
+        old,
+        "    return error.code.isEmpty\n"
+        "        ? appL10n.stateSettingsRejected\n"
+        "        : '${appL10n.stateSettingsRejected} · ${error.code}';",
+        1,
+    )
+    ENGINE_SETTINGS.write_text(settings, encoding='utf-8')
+    print('设置页报错带上真实错误码')
+
+
 def main() -> None:
     SIDELOAD.parent.mkdir(parents=True, exist_ok=True)
     SIDELOAD.write_text(SIDELOAD_SRC, encoding='utf-8')
@@ -558,6 +596,7 @@ def main() -> None:
     patch_screen()
     patch_actions()
     patch_main()
+    patch_errors()
 
 
 if __name__ == '__main__':

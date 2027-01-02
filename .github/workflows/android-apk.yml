@@ -8,21 +8,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Clone source
-        run: |
-          git clone --depth 1 https://github.com/ThalynnX/dsh-Go.git src
+        run: git clone --depth 1 https://github.com/ThalynnX/dsh-Go.git src
       - name: Rebrand + trim + bundle TTS
         working-directory: src
         run: |
-          cp ../tools/android_patch.py ../tools/ios_patch.py /tmp/
-          mkdir -p tools && cp /tmp/android_patch.py /tmp/ios_patch.py tools/
+          mkdir -p tools && cp ../tools/android_patch.py ../tools/ios_patch.py tools/
           python3 tools/android_patch.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.35.7'
+          flutter-version: '3.47.7'
           channel: stable
           cache: true
       - name: Pub get & build
@@ -37,12 +35,11 @@ jobs:
           keytool -genkeypair -keystore /tmp/leo.jks -storepass leo123456 -keypass leo123456 \
             -alias leo -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=ThalynnX, OU=leo, O=ThalynnX, L=Hotan, ST=Xinjiang, C=CN"
-          BT=$(ls build/app/outputs/flutter-apk/app-release.apk)
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
           $BUILD_TOOLS/apksigner sign --ks /tmp/leo.jks --ks-pass pass:leo123456 \
-            --ks-key-alias leo --out /tmp/DSH-Go-android.apk "$BT"
-          $BUILD_TOOLS/apksigner verify --print-certs /tmp/DSH-Go-android.apk | head -20
+            --ks-key-alias leo --out /tmp/DSH-Go-android.apk build/app/outputs/flutter-apk/app-release.apk
+          $BUILD_TOOLS/apksigner verify --print-certs /tmp/DSH-Go-android.apk | head -10
       - uses: actions/upload-artifact@v4
         with:
           name: DSH-Go-android
